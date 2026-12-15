@@ -1,10 +1,11 @@
 "use strict";
 
 /**
- * VisionVerify AI — History & Archive Controller (history.html)
+ * VisionVerify AI — Protected History & Archive Controller (history.html)
  */
 
 (function initHistoryPage(VV) {
+  let authCtx = null;
   let currentPage = 1;
   const filters = { query: "", date: "all", status: "all", people: "all" };
   const dom = {};
@@ -30,7 +31,7 @@
   }
 
   function formatAges(persons) {
-    if (persons.length === 0) {
+    if (!persons || persons.length === 0) {
       return ["—"];
     }
     if (persons.length <= 2) {
@@ -93,7 +94,7 @@
   }
 
   function renderTable() {
-    const allRecords = VV.store.getRecords();
+    const allRecords = VV.demoStore.getRecords(authCtx.user.id);
     const safeCount = allRecords.filter((r) => r.verified).length;
     dom.kpiTotal.textContent = String(allRecords.length);
     dom.kpiSafe.textContent = String(safeCount);
@@ -167,10 +168,13 @@
     renderTable();
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
-    VV.initSharedChrome();
-    cacheDom();
+  document.addEventListener("DOMContentLoaded", async () => {
+    authCtx = await VV.auth.requireAuth();
+    if (!authCtx) {
+      return;
+    }
 
+    cacheDom();
     dom.search.addEventListener("input", applyFilters);
     dom.filterDate.addEventListener("change", applyFilters);
     dom.filterStatus.addEventListener("change", applyFilters);

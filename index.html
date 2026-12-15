@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="./css/common.css">
   <link rel="stylesheet" href="./css/dashboard.css">
 </head>
-<body>
+<body class="auth-pending">
   <header class="topbar" role="banner">
     <div class="topbar-inner">
       <a href="index.html" class="brand" aria-label="VisionVerify AI Analiz Paneli">
@@ -53,14 +53,14 @@
         <a href="settings.html" class="user-chip">
           <img id="nav-user-avatar" class="user-avatar" alt="Kullanıcı profili">
           <div class="user-meta">
-            <span id="nav-user-name" class="user-name">Emir Can Tahtalıoğlu</span>
+            <span id="nav-user-name" class="user-name">Yükleniyor...</span>
             <span class="user-role-pill">Oturum Açık • Öğrenci</span>
           </div>
         </a>
-        <a href="login.html" class="btn btn-outline btn-sm" data-testid="btn-logout">
+        <button id="btn-logout" type="button" class="btn btn-outline btn-sm" data-testid="btn-logout">
           <span class="material-symbols-rounded" aria-hidden="true">logout</span>
           <span>Çıkış</span>
-        </a>
+        </button>
       </div>
     </div>
   </header>
@@ -270,6 +270,7 @@
     </section>
   </main>
 
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" defer></script>
   <script src="./js/common.js" defer></script>
   <script src="./js/dashboard.js" defer></script>
 </body>

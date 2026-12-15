@@ -1,7 +1,8 @@
 "use strict";
 
 /**
- * VisionVerify AI — Analysis Dashboard Controller (index.html)
+ * VisionVerify AI — Protected Analysis Dashboard Controller (index.html)
+ * Protected by Supabase Auth Guard; uses local preview simulation until Python AI backend is activated.
  */
 
 (function initDashboardPage(VV) {
@@ -14,6 +15,7 @@
   ]);
 
   const pageState = {
+    authCtx: null,
     currentRecord: null,
     pendingFile: null,
     pendingImageUrl: null,
@@ -70,12 +72,13 @@
   function setMiniRing(arcEl, fakePct) {
     const ratio = Math.max(0, Math.min(1, fakePct / 100));
     arcEl.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - ratio));
-    arcEl.style.stroke = fakePct >= 50 ? "#EF4444" : fakePct >= 20 ? "#F59E0B" : "#EF4444";
+    arcEl.style.stroke = fakePct >= 50 ? "#EF4444" : fakePct >= 20 ? "#F59E0B" : "#10B981";
   }
 
   function renderRecentList() {
     dom.recentList.replaceChildren();
-    VV.store.getRecords().slice(0, 3).forEach((rec) => {
+    const userId = pageState.authCtx?.user?.id;
+    VV.demoStore.getRecords(userId).slice(0, 3).forEach((rec) => {
       const li = document.createElement("li");
       const link = VV.createEl("a", "recent-item");
       link.href = `details.html?id=${encodeURIComponent(rec.id)}`;
@@ -165,7 +168,7 @@
     return null;
   }
 
-  function compressForStorage(img) {
+  function compressForPreview(img) {
     const maxSide = 760;
     const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
     const c = document.createElement("canvas");
@@ -188,7 +191,7 @@
       const img = new Image();
       img.onload = () => {
         pageState.pendingFile = file;
-        pageState.pendingImageUrl = compressForStorage(img);
+        pageState.pendingImageUrl = compressForPreview(img);
         pageState.pendingDims = { width: img.naturalWidth, height: img.naturalHeight };
 
         dom.fileLabel.textContent = `${file.name} • ${VV.formatBytes(file.size)}`;
@@ -196,7 +199,7 @@
         dom.canvas.width = img.naturalWidth;
         dom.canvas.height = img.naturalHeight;
         dom.canvas.getContext("2d").drawImage(img, 0, 0);
-        VV.showToast(`${file.name} yüklendi. 'Analizi Başlat' ile tarayabilirsiniz.`, "info");
+        VV.showToast(`${file.name} yüklendi. 'Analizi Başlat' ile önizleyebilirsiniz.`, "info");
       };
       img.onerror = () => VV.showToast("Görsel dosyası okunamadı.", "error");
       img.src = rawUrl;
@@ -204,10 +207,11 @@
     reader.readAsDataURL(file);
   }
 
-  function buildUploadedMockRecord(file, imageUrl, dims) {
+  function buildPreviewRecord(file, imageUrl, dims) {
     const ext = VV.getExtension(file.name).toUpperCase();
     const suspicious = file.name.toLowerCase().includes("ai") || file.name.toLowerCase().includes("fake");
-    const count = VV.store.getRecords().length;
+    const userId = pageState.authCtx?.user?.id;
+    const count = VV.demoStore.getRecords(userId).length;
     const id = `VV-2026-00${43 + count}`;
 
     return {
@@ -250,9 +254,7 @@
         { index: 2, label: "Kişi #02", group: "Genç Yetişkin", age: 28, confidence: 91.4, bboxNorm: { x1: 0.54, y1: 0.26, x2: 0.74, y2: 0.58 } },
       ],
       demographics: "Genç Yetişkin Grubu (18-30 Yaş)",
-      forensicSummary: suspicious
-        ? "Görselde yapay zeka üretim izleri ve yüksek düzeyde kopya doku eşleşmeleri belirlendi."
-        : "Görsel klasik görüntü işleme, metadata ve derin öğrenme modelleri ile taranmıştır. Yapay zeka izi veya manipülasyon bulunmamıştır.",
+      forensicSummary: "Not: Python AI motoru bir sonraki aşamada bağlanacaktır; şu an önizleme simülasyon sonucu gösterilmektedir.",
     };
   }
 
@@ -270,14 +272,14 @@
         dom.scanStep.textContent = phase.label;
         dom.scanPct.textContent = `%${phase.pct}`;
         dom.scanFill.style.width = `${phase.pct}%`;
-        await VV.delay(310);
+        await VV.delay(280);
       }
 
       let record = pageState.currentRecord;
       if (pageState.pendingFile && pageState.pendingImageUrl) {
-        record = buildUploadedMockRecord(pageState.pendingFile, pageState.pendingImageUrl, pageState.pendingDims);
-        if (VV.store.getPrefs().saveHistory) {
-          VV.store.addRecord(record);
+        record = buildPreviewRecord(pageState.pendingFile, pageState.pendingImageUrl, pageState.pendingDims);
+        if (pageState.authCtx?.preferences?.save_history !== false) {
+          VV.demoStore.addRecord(pageState.authCtx.user.id, record);
         }
         pageState.pendingFile = null;
         pageState.pendingImageUrl = null;
@@ -285,7 +287,7 @@
 
       setLayer("faces");
       renderRecord(record);
-      VV.showToast(`Analiz tamamlandı: ${record.filename}`, "success");
+      VV.showToast(`Önizleme analizi tamamlandı: ${record.filename}`, "success");
     } finally {
       pageState.isAnalyzing = false;
       dom.btnAnalyze.disabled = false;
@@ -353,10 +355,14 @@
     });
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
-    VV.initSharedChrome();
+  document.addEventListener("DOMContentLoaded", async () => {
+    const authCtx = await VV.auth.requireAuth();
+    if (!authCtx) {
+      return;
+    }
+    pageState.authCtx = authCtx;
     cacheDom();
     wireEvents();
-    renderRecord(VV.store.getRecords()[0]);
+    renderRecord(VV.demoStore.getRecords(authCtx.user.id)[0]);
   });
 })(window.VV);

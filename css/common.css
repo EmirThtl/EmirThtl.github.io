@@ -92,6 +92,11 @@ a {
   display: none !important;
 }
 
+body.auth-pending {
+  visibility: hidden;
+  opacity: 0;
+}
+
 .mono {
   font-family: var(--font-mono);
 }

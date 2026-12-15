@@ -1,10 +1,11 @@
 "use strict";
 
 /**
- * VisionVerify AI — Account & Settings Controller (settings.html)
+ * VisionVerify AI — Live Supabase Account & Settings Controller (settings.html)
  */
 
 (function initSettingsPage(VV) {
+  let authCtx = null;
   const dom = {};
 
   function cacheDom() {
@@ -21,6 +22,7 @@
       emailAlerts: "pref-email-alerts",
       defaultMode: "pref-default-mode",
       passwordForm: "settings-password-form",
+      pwdCurrent: "pwd-current",
       pwdNew: "pwd-new",
       pwdConfirm: "pwd-confirm",
       engineForm: "settings-engine-form",
@@ -33,25 +35,22 @@
     });
   }
 
-  function hydrateForm() {
-    const user = VV.store.getUser();
-    const prefs = VV.store.getPrefs();
-
-    dom.profileName.textContent = user.fullName;
-    dom.profileEmail.textContent = user.email;
+  function hydrateForm(profile, prefs) {
+    dom.profileName.textContent = profile.full_name;
+    dom.profileEmail.textContent = profile.email;
     if (dom.navName) {
-      dom.navName.textContent = user.fullName;
+      dom.navName.textContent = profile.full_name;
     }
 
-    dom.fullname.value = user.fullName;
-    dom.email.value = user.email;
-    dom.autoPdf.checked = prefs.autoPdf;
-    dom.saveHistory.checked = prefs.saveHistory;
-    dom.emailAlerts.checked = prefs.emailAlerts;
-    dom.defaultMode.value = prefs.defaultMode;
-    dom.hardware.value = prefs.hardwarePolicy;
-    dom.confidence.value = String(prefs.minConfidence);
-    dom.confidenceVal.textContent = `%${prefs.minConfidence}`;
+    dom.fullname.value = profile.full_name;
+    dom.email.value = profile.email;
+    dom.autoPdf.checked = Boolean(prefs.auto_pdf_report);
+    dom.saveHistory.checked = Boolean(prefs.save_history);
+    dom.emailAlerts.checked = Boolean(prefs.email_notifications);
+    dom.defaultMode.value = prefs.default_analysis_mode || "standard";
+    dom.hardware.value = prefs.hardware_policy || "auto";
+    dom.confidence.value = String(prefs.min_person_confidence ?? 35);
+    dom.confidenceVal.textContent = `%${prefs.min_person_confidence ?? 35}`;
   }
 
   function switchTab(tabName) {
@@ -65,61 +64,82 @@
     });
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
-    const { avatarUrl } = VV.initSharedChrome();
+  document.addEventListener("DOMContentLoaded", async () => {
+    authCtx = await VV.auth.requireAuth();
+    if (!authCtx) {
+      return;
+    }
+
     cacheDom();
-    dom.avatarImg.src = avatarUrl;
-    hydrateForm();
+    dom.avatarImg.src = authCtx.profile.avatar_url || authCtx.avatarUrl;
+    hydrateForm(authCtx.profile, authCtx.preferences);
 
     document.querySelectorAll("[data-settings-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.settingsTab));
     });
 
-    dom.accountForm.addEventListener("submit", (e) => {
+    dom.accountForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const user = VV.store.getUser();
-      VV.store.saveUser({
-        ...user,
-        fullName: dom.fullname.value.trim() || user.fullName,
-        email: dom.email.value.trim() || user.email,
-      });
-
-      const prefs = VV.store.getPrefs();
-      VV.store.savePrefs({
-        ...prefs,
-        autoPdf: dom.autoPdf.checked,
-        saveHistory: dom.saveHistory.checked,
-        emailAlerts: dom.emailAlerts.checked,
-        defaultMode: dom.defaultMode.value,
-      });
-
-      hydrateForm();
-      VV.showToast("Hesap bilgileri ve tercihler kaydedildi.", "success");
+      try {
+        const res = await VV.auth.updateProfileAndPrefs(
+          authCtx.user.id,
+          {
+            full_name: dom.fullname.value.trim() || authCtx.profile.full_name,
+            email: dom.email.value.trim() || authCtx.profile.email,
+          },
+          {
+            auto_pdf_report: dom.autoPdf.checked,
+            save_history: dom.saveHistory.checked,
+            email_notifications: dom.emailAlerts.checked,
+            default_analysis_mode: dom.defaultMode.value,
+          }
+        );
+        authCtx.profile = res.profile;
+        authCtx.preferences = res.preferences;
+        hydrateForm(res.profile, res.preferences);
+        VV.showToast("Hesap bilgileri ve tercihler Supabase veritabanına kaydedildi.", "success");
+      } catch (err) {
+        VV.showToast(err.message || "Bilgiler kaydedilemedi.", "error");
+      }
     });
 
-    dom.passwordForm.addEventListener("submit", (e) => {
+    dom.passwordForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (dom.pwdNew.value.length < 8) {
+        VV.showToast("Yeni şifre en az 8 karakter olmalıdır.", "error");
+        return;
+      }
       if (dom.pwdNew.value !== dom.pwdConfirm.value) {
         VV.showToast("Yeni şifreler birbiriyle eşleşmiyor.", "error");
         return;
       }
-      dom.passwordForm.reset();
-      VV.showToast("Şifreniz başarıyla güncellendi (Demo).", "success");
+      try {
+        await VV.auth.updatePassword(dom.pwdNew.value);
+        dom.passwordForm.reset();
+        VV.showToast("Şifreniz Supabase Auth üzerinde güncellendi.", "success");
+      } catch (err) {
+        VV.showToast(err.message || "Şifre güncellenemedi.", "error");
+      }
     });
 
     dom.confidence.addEventListener("input", () => {
       dom.confidenceVal.textContent = `%${dom.confidence.value}`;
     });
 
-    dom.engineForm.addEventListener("submit", (e) => {
+    dom.engineForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const prefs = VV.store.getPrefs();
-      VV.store.savePrefs({
-        ...prefs,
-        hardwarePolicy: dom.hardware.value,
-        minConfidence: Number(dom.confidence.value),
-      });
-      VV.showToast("Model ve donanım tercihleri kaydedildi.", "success");
+      try {
+        const updatedPrefs = await VV.auth.updateEnginePrefs(
+          authCtx.user.id,
+          dom.hardware.value,
+          Number(dom.confidence.value)
+        );
+        authCtx.preferences = updatedPrefs;
+        hydrateForm(authCtx.profile, updatedPrefs);
+        VV.showToast("Model ve donanım tercihleri Supabase veritabanına kaydedildi.", "success");
+      } catch (err) {
+        VV.showToast(err.message || "Tercihler kaydedilemedi.", "error");
+      }
     });
   });
 })(window.VV);

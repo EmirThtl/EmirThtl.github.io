@@ -1,32 +1,45 @@
 "use strict";
 
 /**
- * VisionVerify AI — Shared Core Module (Storage, Assets, Forensic Canvas & Export)
- * Used across index.html, login.html, history.html, details.html, and settings.html.
+ * VisionVerify AI — Shared Core Module
+ * Live Supabase Auth + RLS Profile/Settings + Strict Route Guards + Forensic Canvas Engine.
  */
 
 (function initVisionVerifyCore(globalScope) {
+  const SUPABASE_URL = "https://tepfxzqxaeaqvcutxaga.supabase.co";
+  const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_ZrwibjDifqoSXdyjQkLLZg_3GoMOCs3";
+
   const API_CONFIG = Object.freeze({
-    analyzeEndpoint: "/api/analyze",
-    useMockData: true,
     maxUploadBytes: 15 * 1024 * 1024,
     allowedExtensions: Object.freeze(["jpg", "jpeg", "png", "gif"]),
     allowedMimeTypes: Object.freeze(["image/jpeg", "image/png", "image/gif"]),
     pageSize: 5,
   });
 
-  const STORAGE_KEYS = Object.freeze({
-    user: "vv_user_profile_v2",
-    prefs: "vv_user_prefs_v2",
-    records: "vv_analysis_records_v2",
-  });
-
   const FACE_PALETTE = Object.freeze(["#38BDF8", "#A855F7", "#10B981", "#F59E0B"]);
   const imageCache = new Map();
   let toastTimer = null;
+  let supabaseClient = null;
+
+  function getSupabase() {
+    if (supabaseClient) {
+      return supabaseClient;
+    }
+    if (!globalScope.supabase || typeof globalScope.supabase.createClient !== "function") {
+      throw new Error("Supabase SDK yüklenemedi. İnternet bağlantınızı kontrol edin.");
+    }
+    supabaseClient = globalScope.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    });
+    return supabaseClient;
+  }
 
   /* ------------------------------------------------------------------------
-     Pure Formatting & DOM Helpers
+     Pure Helpers & Toast Notifications
      ------------------------------------------------------------------------ */
 
   function createEl(tag, className, text) {
@@ -75,10 +88,6 @@
     return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
-  /* ------------------------------------------------------------------------
-     Toast Notification Helper
-     ------------------------------------------------------------------------ */
-
   function showToast(message, variant) {
     const banner = document.getElementById("toast-banner");
     const icon = document.getElementById("toast-icon");
@@ -98,11 +107,273 @@
     }
     toastTimer = window.setTimeout(() => {
       banner.classList.add("hidden");
-    }, 4200);
+    }, 4500);
+  }
+
+  function translateAuthError(rawMessage) {
+    const msg = String(rawMessage || "").toLowerCase();
+    if (msg.includes("invalid login credentials")) {
+      return "E-posta adresi veya şifre hatalı.";
+    }
+    if (msg.includes("email not confirmed")) {
+      return "E-posta adresiniz henüz doğrulanmamış. Lütfen gelen kutunuzdaki onay bağlantısına tıklayın.";
+    }
+    if (msg.includes("user already registered") || msg.includes("already been registered")) {
+      return "Bu e-posta adresi ile zaten kayıtlı bir hesap var.";
+    }
+    if (msg.includes("password should be at least")) {
+      return "Şifre en az 6 karakter olmalıdır.";
+    }
+    if (msg.includes("rate limit") || msg.includes("too many requests")) {
+      return "Çok fazla deneme yapıldı. Lütfen kısa bir süre bekleyip tekrar deneyin.";
+    }
+    if (msg.includes("invalid email")) {
+      return "Lütfen geçerli bir e-posta adresi girin.";
+    }
+    return rawMessage || "Kimlik doğrulama sırasında bir hata oluştu.";
   }
 
   /* ------------------------------------------------------------------------
-     Procedural Offline Avatar & Sample Scenes
+     Live Supabase Authentication, Profile & Route Guard
+     ------------------------------------------------------------------------ */
+
+  const DEFAULT_PREFS = Object.freeze({
+    auto_pdf_report: true,
+    save_history: true,
+    email_notifications: true,
+    default_analysis_mode: "standard",
+    hardware_policy: "auto",
+    min_person_confidence: 35,
+  });
+
+  async function ensureAndLoadProfile(authUser) {
+    const sb = getSupabase();
+    const fallbackName =
+      authUser.user_metadata?.full_name ||
+      String(authUser.email || "Öğrenci").split("@")[0];
+
+    let { data: profile } = await sb
+      .from("users")
+      .select("id, full_name, email, role, avatar_url")
+      .eq("id", authUser.id)
+      .maybeSingle();
+
+    if (!profile) {
+      const insertRes = await sb
+        .from("users")
+        .upsert(
+          {
+            id: authUser.id,
+            full_name: fallbackName,
+            email: String(authUser.email || "").toLowerCase(),
+            role: "Öğrenci Hesabı",
+          },
+          { onConflict: "id" }
+        )
+        .select("id, full_name, email, role, avatar_url")
+        .single();
+      profile = insertRes.data || {
+        id: authUser.id,
+        full_name: fallbackName,
+        email: authUser.email,
+        role: "Öğrenci Hesabı",
+        avatar_url: null,
+      };
+    }
+
+    let { data: prefs } = await sb
+      .from("user_preferences")
+      .select("auto_pdf_report, save_history, email_notifications, default_analysis_mode, hardware_policy, min_person_confidence")
+      .eq("user_id", authUser.id)
+      .maybeSingle();
+
+    if (!prefs) {
+      const prefRes = await sb
+        .from("user_preferences")
+        .upsert({ user_id: authUser.id, ...DEFAULT_PREFS }, { onConflict: "user_id" })
+        .select("auto_pdf_report, save_history, email_notifications, default_analysis_mode, hardware_policy, min_person_confidence")
+        .single();
+      prefs = prefRes.data || { ...DEFAULT_PREFS };
+    }
+
+    return { profile, preferences: prefs };
+  }
+
+  function wireToastClose() {
+    const closeBtn = document.getElementById("btn-close-toast");
+    const banner = document.getElementById("toast-banner");
+    if (closeBtn && banner) {
+      closeBtn.addEventListener("click", () => banner.classList.add("hidden"));
+    }
+  }
+
+  function hydrateNavbar(profile, avatarUrl) {
+    const navName = document.getElementById("nav-user-name");
+    const navAvatar = document.getElementById("nav-user-avatar");
+    if (navName) {
+      navName.textContent = profile.full_name;
+    }
+    if (navAvatar) {
+      navAvatar.src = profile.avatar_url || avatarUrl;
+    }
+
+    const logoutBtn = document.getElementById("btn-logout");
+    if (logoutBtn) {
+      logoutBtn.addEventListener("click", async () => {
+        logoutBtn.disabled = true;
+        await auth.signOut();
+        window.location.replace("login.html");
+      });
+    }
+  }
+
+  const auth = {
+    async requireAuth() {
+      wireToastClose();
+      try {
+        const sb = getSupabase();
+        const { data, error } = await sb.auth.getSession();
+        if (error || !data?.session?.user) {
+          window.location.replace("login.html");
+          return null;
+        }
+
+        const { profile, preferences } = await ensureAndLoadProfile(data.session.user);
+        const avatarUrl = generateStudentAvatar();
+        hydrateNavbar(profile, avatarUrl);
+
+        sb.auth.onAuthStateChange((eventName, nextSession) => {
+          if (eventName === "SIGNED_OUT" || !nextSession) {
+            window.location.replace("login.html");
+          }
+        });
+
+        document.body.classList.remove("auth-pending");
+        return { session: data.session, user: data.session.user, profile, preferences, avatarUrl };
+      } catch {
+        window.location.replace("login.html");
+        return null;
+      }
+    },
+
+    async redirectIfAuthenticated() {
+      wireToastClose();
+      try {
+        const sb = getSupabase();
+        const { data } = await sb.auth.getSession();
+        if (data?.session?.user) {
+          window.location.replace("index.html");
+          return true;
+        }
+      } catch {
+        // Stay on login page
+      }
+      return false;
+    },
+
+    async signIn(email, password) {
+      const sb = getSupabase();
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) {
+        throw new Error(translateAuthError(error.message));
+      }
+      return data;
+    },
+
+    async signUp(fullName, email, password) {
+      const sb = getSupabase();
+      const { data, error } = await sb.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { full_name: fullName },
+          emailRedirectTo: `${window.location.origin}/index.html`,
+        },
+      });
+      if (error) {
+        throw new Error(translateAuthError(error.message));
+      }
+      return data;
+    },
+
+    async signOut() {
+      const sb = getSupabase();
+      await sb.auth.signOut();
+    },
+
+    async resetPassword(email) {
+      const sb = getSupabase();
+      const { error } = await sb.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/settings.html`,
+      });
+      if (error) {
+        throw new Error(translateAuthError(error.message));
+      }
+    },
+
+    async updatePassword(newPassword) {
+      const sb = getSupabase();
+      const { error } = await sb.auth.updateUser({ password: newPassword });
+      if (error) {
+        throw new Error(translateAuthError(error.message));
+      }
+    },
+
+    async updateProfileAndPrefs(userId, profileUpdates, prefUpdates) {
+      const sb = getSupabase();
+
+      const { data: updatedProfile, error: profErr } = await sb
+        .from("users")
+        .update({
+          full_name: profileUpdates.full_name,
+          email: profileUpdates.email.toLowerCase(),
+        })
+        .eq("id", userId)
+        .select("id, full_name, email, role, avatar_url")
+        .single();
+
+      if (profErr) {
+        throw new Error(profErr.message || "Profil bilgileri güncellenemedi.");
+      }
+
+      const { data: updatedPrefs, error: prefErr } = await sb
+        .from("user_preferences")
+        .upsert({ user_id: userId, ...prefUpdates }, { onConflict: "user_id" })
+        .select("auto_pdf_report, save_history, email_notifications, default_analysis_mode, hardware_policy, min_person_confidence")
+        .single();
+
+      if (prefErr) {
+        throw new Error(prefErr.message || "Uygulama tercihleri kaydedilemedi.");
+      }
+
+      return { profile: updatedProfile, preferences: updatedPrefs };
+    },
+
+    async updateEnginePrefs(userId, hardwarePolicy, minConfidence) {
+      const sb = getSupabase();
+      const { data, error } = await sb
+        .from("user_preferences")
+        .upsert(
+          {
+            user_id: userId,
+            hardware_policy: hardwarePolicy,
+            min_person_confidence: minConfidence,
+          },
+          { onConflict: "user_id" }
+        )
+        .select("auto_pdf_report, save_history, email_notifications, default_analysis_mode, hardware_policy, min_person_confidence")
+        .single();
+
+      if (error) {
+        throw new Error(error.message || "Donanım tercihleri kaydedilemedi.");
+      }
+      return data;
+    },
+  };
+
+  /* ------------------------------------------------------------------------
+     Procedural Offline Avatar & Temporary Preview Analysis Store
+     (Replaced by Python FastAPI + Supabase analyses in next phase)
      ------------------------------------------------------------------------ */
 
   function generateStudentAvatar() {
@@ -165,31 +436,25 @@
     ctx.beginPath();
     ctx.ellipse(cx, cy + 135 * scale, 82 * scale, 96 * scale, 0, Math.PI, Math.PI * 2);
     ctx.fill();
-
     ctx.fillStyle = skin;
     ctx.fillRect(cx - 16 * scale, cy + 36 * scale, 32 * scale, 34 * scale);
-
     ctx.fillStyle = hair;
     ctx.beginPath();
     ctx.ellipse(cx, cy - 2 * scale, 54 * scale, 64 * scale, 0, 0, Math.PI * 2);
     ctx.fill();
-
     ctx.fillStyle = skin;
     ctx.beginPath();
     ctx.ellipse(cx, cy + 4 * scale, 44 * scale, 54 * scale, 0, 0, Math.PI * 2);
     ctx.fill();
-
     ctx.fillStyle = hair;
     ctx.beginPath();
     ctx.arc(cx, cy - 16 * scale, 47 * scale, Math.PI * 0.95, Math.PI * 2.05);
     ctx.fill();
-
     ctx.fillStyle = "#1E293B";
     ctx.beginPath();
     ctx.arc(cx - 15 * scale, cy - 4 * scale, 4 * scale, 0, Math.PI * 2);
     ctx.arc(cx + 15 * scale, cy - 4 * scale, 4 * scale, 0, Math.PI * 2);
     ctx.fill();
-
     ctx.strokeStyle = "#7A4835";
     ctx.lineWidth = 2.8 * scale;
     ctx.beginPath();
@@ -203,26 +468,18 @@
     canvas.width = 720;
     canvas.height = 450;
     const ctx = canvas.getContext("2d");
-
     const bg = ctx.createLinearGradient(0, 0, 720, 450);
     bg.addColorStop(0, theme.top);
     bg.addColorStop(1, theme.bottom);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 720, 450);
-
-    ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
-    ctx.fillRect(45, 60, 195, 165);
-    ctx.fillRect(465, 50, 210, 185);
-
     ctx.fillStyle = theme.glow;
     ctx.beginPath();
     ctx.arc(360, 90, 195, 0, Math.PI * 2);
     ctx.fill();
-
     people.forEach((p) => {
       drawSilhouette(ctx, p.cx * 0.75, p.cy * 0.75, p.scale * 0.75, p.jacket, p.skin, p.hair);
     });
-
     return canvas.toDataURL("image/jpeg", 0.82);
   }
 
@@ -234,26 +491,9 @@
         { cx: 585, cy: 300, scale: 1.12, jacket: "#4B647E", skin: "#E3B295", hair: "#4A2E20" },
       ]
     );
-    const studentImg = generateSampleScene(
-      { top: "#1F2937", bottom: "#334155", glow: "rgba(56, 189, 248, 0.09)" },
-      [{ cx: 480, cy: 270, scale: 1.35, jacket: "#334155", skin: "#E6B89C", hair: "#1F1B18" }]
-    );
-    const groupImg = generateSampleScene(
-      { top: "#2C3A2B", bottom: "#1E293B", glow: "rgba(16, 185, 129, 0.09)" },
-      [
-        { cx: 210, cy: 270, scale: 0.92, jacket: "#3B82F6", skin: "#E6B89C", hair: "#2B1D14" },
-        { cx: 390, cy: 260, scale: 0.96, jacket: "#6366F1", skin: "#DDB094", hair: "#452B1D" },
-        { cx: 570, cy: 265, scale: 0.94, jacket: "#0EA5E9", skin: "#E8BC9E", hair: "#221814" },
-        { cx: 750, cy: 275, scale: 0.9, jacket: "#10B981", skin: "#D9A78B", hair: "#3A2318" },
-      ]
-    );
     const suspiciousImg = generateSampleScene(
       { top: "#2A1F2D", bottom: "#1C1F2A", glow: "rgba(245, 158, 11, 0.12)" },
       [{ cx: 480, cy: 265, scale: 1.32, jacket: "#4C1D95", skin: "#E3B59B", hair: "#2D1E18" }]
-    );
-    const docImg = generateSampleScene(
-      { top: "#1E293B", bottom: "#0F172A", glow: "rgba(96, 165, 250, 0.10)" },
-      [{ cx: 350, cy: 280, scale: 1.15, jacket: "#1E40AF", skin: "#EAC0A2", hair: "#1E293B" }]
     );
 
     return [
@@ -289,69 +529,6 @@
         forensicSummary: "Görsel klasik görüntü işleme, metadata ve derin öğrenme modelleri ile taranmıştır. Yapay zeka izi, copy-move sahteciliği veya meta manipülasyonu bulunmamıştır.",
       },
       {
-        id: "VV-2026-0041",
-        imageUrl: studentImg,
-        filename: "ogrenci_profil_test.png",
-        format: "PNG",
-        sizeBytes: 1153433,
-        width: 1080,
-        height: 1080,
-        dateLabel: "12.12.2026 - 11:15",
-        daysAgo: 2,
-        sha256: "7c3d1e4a...8b2f0c11",
-        verified: true,
-        trustScore: 89.2,
-        classic: { isForged: false, copyMovePct: 3.2, thresholdPct: 15.0, matches: 41, riskLabel: "Düşük Risk" },
-        ai: { isAi: false, xceptionFakePct: 5.8, cnnFakePct: 6.4, verdict: "Doğal / AI Üretimi Değil" },
-        metadata: {
-          hasExif: false,
-          hasAiTag: false,
-          shortStatus: "EXIF Yok • AI İzi Yok",
-          camera: "Bilinmiyor (PNG dışa aktarım)",
-          software: "Standart PNG kodlayıcı",
-          aiTagDetail: "PNG tEXt/iTXt bloklarında AI etiketi bulunmadı",
-          captureDate: "12.12.2026 11:10:04",
-        },
-        persons: [
-          { index: 1, label: "Kişi #01", group: "Genç Yetişkin", age: 21, confidence: 94.0, bboxNorm: { x1: 0.41, y1: 0.28, x2: 0.59, y2: 0.62 } },
-        ],
-        demographics: "Üniversite / Genç Yetişkin (18-25 Yaş)",
-        forensicSummary: "PNG chunk taraması ve derin öğrenme modelleri sonucunda sentetik üretim bulgusuna rastlanmadı.",
-      },
-      {
-        id: "VV-2026-0040",
-        imageUrl: groupImg,
-        filename: "grup_etkinlik_2026.jpg",
-        format: "JPEG",
-        sizeBytes: 3984588,
-        width: 2400,
-        height: 1500,
-        dateLabel: "09.12.2026 - 14:02",
-        daysAgo: 5,
-        sha256: "9e1a6b5f...2d4c7a90",
-        verified: true,
-        trustScore: 91.5,
-        classic: { isForged: false, copyMovePct: 2.1, thresholdPct: 15.0, matches: 68, riskLabel: "Çok Düşük Risk" },
-        ai: { isAi: false, xceptionFakePct: 3.5, cnnFakePct: 4.1, verdict: "Doğal / AI Üretimi Değil" },
-        metadata: {
-          hasExif: true,
-          hasAiTag: false,
-          shortStatus: "EXIF Var • AI İzi Yok",
-          camera: "Canon EOS R6 (35mm, f/1.8, ISO 200)",
-          software: "Bulunmadı (Orijinal kamera JPEG)",
-          aiTagDetail: "C2PA / XMP taraması temiz",
-          captureDate: "09.12.2026 13:45:19",
-        },
-        persons: [
-          { index: 1, label: "Kişi #01", group: "Genç Yetişkin", age: 20, confidence: 92.8, bboxNorm: { x1: 0.16, y1: 0.32, x2: 0.28, y2: 0.56 } },
-          { index: 2, label: "Kişi #02", group: "Genç Yetişkin", age: 22, confidence: 93.4, bboxNorm: { x1: 0.34, y1: 0.30, x2: 0.47, y2: 0.55 } },
-          { index: 3, label: "Kişi #03", group: "Genç Yetişkin", age: 23, confidence: 91.1, bboxNorm: { x1: 0.53, y1: 0.31, x2: 0.66, y2: 0.56 } },
-          { index: 4, label: "Kişi #04", group: "Genç Yetişkin", age: 25, confidence: 89.7, bboxNorm: { x1: 0.72, y1: 0.33, x2: 0.84, y2: 0.57 } },
-        ],
-        demographics: "Genç Yetişkin Grubu (20-25 Yaş)",
-        forensicSummary: "Toplu etkinlik fotoğrafında 4 kişi başarıyla sayıldı; kamera EXIF imzası doğrulandı ve manipülasyon tespit edilmedi.",
-      },
-      {
         id: "VV-2026-0039",
         imageUrl: suspiciousImg,
         filename: "supheli_ornek_04.jpg",
@@ -379,124 +556,20 @@
           { index: 1, label: "Kişi #01", group: "Yetişkin", age: 32, confidence: 88.6, bboxNorm: { x1: 0.41, y1: 0.27, x2: 0.59, y2: 0.61 } },
         ],
         demographics: "Yetişkin (30-40 Yaş)",
-        forensicSummary: "DİKKAT: Xception ve Özel CNN modelleri yüksek yapay zeka olasılığı raporladı. Ayrıca XMP bloğunda algoritmik üretim etiketi ve yüksek ORB/AKAZE kopya eşleşmeleri bulundu.",
-      },
-      {
-        id: "VV-2026-0038",
-        imageUrl: docImg,
-        filename: "kimlik_foto_belge.png",
-        format: "PNG",
-        sizeBytes: 972800,
-        width: 1200,
-        height: 900,
-        dateLabel: "07.12.2026 - 09:30",
-        daysAgo: 7,
-        sha256: "1b9e4f22...6a0c8d71",
-        verified: true,
-        trustScore: 95.0,
-        classic: { isForged: false, copyMovePct: 1.2, thresholdPct: 15.0, matches: 29, riskLabel: "Çok Düşük Risk" },
-        ai: { isAi: false, xceptionFakePct: 1.8, cnnFakePct: 2.2, verdict: "Doğal / AI Üretimi Değil" },
-        metadata: {
-          hasExif: true,
-          hasAiTag: false,
-          shortStatus: "EXIF Var • AI İzi Yok",
-          camera: "Sony Alpha A7 IV (50mm, f/2.0)",
-          software: "Bulunmadı",
-          aiTagDetail: "Temiz — Yapay zeka etiketi yok",
-          captureDate: "07.12.2026 09:12:40",
-        },
-        persons: [
-          { index: 1, label: "Kişi #01", group: "Genç Yetişkin", age: 20, confidence: 96.1, bboxNorm: { x1: 0.28, y1: 0.30, x2: 0.45, y2: 0.63 } },
-        ],
-        demographics: "Genç Yetişkin (18-24 Yaş)",
-        forensicSummary: "Belge portresi yüksek güven skoruyla doğrulandı; kopyala-yapıştır ve AI manipülasyon izi tespit edilmedi.",
-      },
-      {
-        id: "VV-2026-0037",
-        imageUrl: suspiciousImg,
-        filename: "test_doc_manipule.jpg",
-        format: "JPEG",
-        sizeBytes: 1468006,
-        width: 1280,
-        height: 853,
-        dateLabel: "03.12.2026 - 18:10",
-        daysAgo: 11,
-        sha256: "c4d7a109...90be12f4",
-        verified: false,
-        trustScore: 38.4,
-        classic: { isForged: true, copyMovePct: 31.4, thresholdPct: 15.0, matches: 186, riskLabel: "Manipülasyon Tespit Edildi" },
-        ai: { isAi: true, xceptionFakePct: 81.2, cnnFakePct: 74.9, verdict: "AI / Dijital Manipülasyon Şüphesi" },
-        metadata: {
-          hasExif: false,
-          hasAiTag: true,
-          shortStatus: "EXIF Yok • AI Manipülasyon İzi",
-          camera: "Bilinmiyor",
-          software: "Adobe Firefly / Generative Fill",
-          aiTagDetail: "C2PA içerik kimliğinde AI düzenleme tespit edildi",
-          captureDate: "Mevcut Değil",
-        },
-        persons: [
-          { index: 1, label: "Kişi #01", group: "Yetişkin", age: 35, confidence: 86.2, bboxNorm: { x1: 0.41, y1: 0.27, x2: 0.59, y2: 0.61 } },
-        ],
-        demographics: "Yetişkin (30-40 Yaş)",
-        forensicSummary: "Hem klasik copy-move eşleşmesi hem de C2PA AI düzenleme imzası nedeniyle görsel yüksek riskli olarak işaretlendi.",
+        forensicSummary: "DİKKAT: Xception ve Özel CNN modelleri yüksek yapay zeka olasılığı raporladı. XMP bloğunda algoritmik üretim etiketi bulundu.",
       },
     ];
   }
 
-  /* ------------------------------------------------------------------------
-     Cross-Page Store (localStorage)
-     ------------------------------------------------------------------------ */
+  function recordsKeyForUser(userId) {
+    return `vv_preview_records_${userId || "anon"}`;
+  }
 
-  const DEFAULT_USER = Object.freeze({
-    fullName: "Emir Can Tahtalıoğlu",
-    email: "242804011@ogr.cbu.edu.tr",
-    role: "Öğrenci Hesabı",
-  });
-
-  const DEFAULT_PREFS = Object.freeze({
-    autoPdf: true,
-    saveHistory: true,
-    emailAlerts: true,
-    defaultMode: "standard",
-    hardwarePolicy: "auto",
-    minConfidence: 35,
-  });
-
-  const store = {
-    getUser() {
+  const demoStore = {
+    getRecords(userId) {
+      const key = recordsKeyForUser(userId);
       try {
-        const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || "null");
-        return parsed ? { ...DEFAULT_USER, ...parsed } : { ...DEFAULT_USER };
-      } catch {
-        return { ...DEFAULT_USER };
-      }
-    },
-    saveUser(user) {
-      try {
-        localStorage.setItem(STORAGE_KEYS.user, JSON.stringify({ ...DEFAULT_USER, ...user }));
-      } catch {
-        // Ignore restricted storage
-      }
-    },
-    getPrefs() {
-      try {
-        const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.prefs) || "null");
-        return parsed ? { ...DEFAULT_PREFS, ...parsed } : { ...DEFAULT_PREFS };
-      } catch {
-        return { ...DEFAULT_PREFS };
-      }
-    },
-    savePrefs(prefs) {
-      try {
-        localStorage.setItem(STORAGE_KEYS.prefs, JSON.stringify({ ...DEFAULT_PREFS, ...prefs }));
-      } catch {
-        // Ignore restricted storage
-      }
-    },
-    getRecords() {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEYS.records);
+        const raw = localStorage.getItem(key);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
@@ -504,33 +577,33 @@
           }
         }
       } catch {
-        // Fallback to seed data
+        // Fallback to seed records
       }
       const seeded = buildSeedRecords();
-      store.saveRecords(seeded);
+      demoStore.saveRecords(userId, seeded);
       return seeded;
     },
-    saveRecords(records) {
+    saveRecords(userId, records) {
       try {
-        localStorage.setItem(STORAGE_KEYS.records, JSON.stringify(records.slice(0, 25)));
+        localStorage.setItem(recordsKeyForUser(userId), JSON.stringify(records.slice(0, 20)));
       } catch {
-        // Storage quota safeguard: keep compact records if image data URLs are large
+        // Ignore storage quota overflow
       }
     },
-    addRecord(record) {
-      const records = store.getRecords();
-      records.unshift(record);
-      store.saveRecords(records);
-      return records;
+    addRecord(userId, record) {
+      const items = demoStore.getRecords(userId);
+      items.unshift(record);
+      demoStore.saveRecords(userId, items);
+      return items;
     },
-    getRecordById(id) {
-      const records = store.getRecords();
-      return records.find((r) => r.id === id) || records[0] || null;
+    getRecordById(userId, id) {
+      const items = demoStore.getRecords(userId);
+      return items.find((r) => r.id === id) || items[0] || null;
     },
   };
 
   /* ------------------------------------------------------------------------
-     Shared Forensic Canvas Renderer
+     Shared Forensic Canvas Renderer & Export
      ------------------------------------------------------------------------ */
 
   function loadImage(url) {
@@ -593,7 +666,7 @@
     const fontSize = Math.max(12, Math.round(Math.min(w, h) * 0.026));
     const lineWidth = Math.max(2, Math.round(Math.min(w, h) * 0.004));
 
-    record.persons.forEach((person, idx) => {
+    (record.persons || []).forEach((person, idx) => {
       const color = FACE_PALETTE[idx % FACE_PALETTE.length];
       const b = person.bboxNorm;
       const box = {
@@ -616,8 +689,8 @@
       drawFaceLandmarks(ctx, box, color);
 
       const idSuffix = includeId ? ` (ID: #0${person.index})` : "";
-      const conf = includeId ? person.confidence.toFixed(1) : Math.round(person.confidence);
-      const label = `Kişi ${person.index}: ~${person.age} Yaş | Güven: %${conf}${idSuffix}`;
+      const conf = includeId ? Number(person.confidence).toFixed(1) : Math.round(person.confidence);
+      const label = `Kişi ${person.index}: ~${Math.round(person.age)} Yaş | Güven: %${conf}${idSuffix}`;
       const labelY = includeId ? box.y1 : (idx % 2 === 0 ? box.y2 + 6 : box.y1);
       drawPillTag(ctx, label, box.x1, labelY, color, fontSize);
     });
@@ -627,7 +700,7 @@
     const w = ctx.canvas.width;
     const h = ctx.canvas.height;
     ctx.save();
-    record.persons.forEach((person) => {
+    (record.persons || []).forEach((person) => {
       const b = person.bboxNorm;
       const cx = ((b.x1 + b.x2) / 2) * w;
       const cy = ((b.y1 + b.y2) / 2) * h;
@@ -651,7 +724,7 @@
   function drawKeypointsLayer(ctx, record, drawMatches) {
     const w = ctx.canvas.width;
     const h = ctx.canvas.height;
-    const count = Math.min(48, Math.max(18, Math.round(record.classic.matches * 0.6)));
+    const count = Math.min(48, Math.max(18, Math.round((record.classic?.matches || 36) * 0.6)));
     const pts = [];
     for (let i = 0; i < count; i += 1) {
       pts.push({
@@ -662,15 +735,13 @@
 
     ctx.save();
     if (drawMatches) {
-      ctx.strokeStyle = record.classic.isForged ? "rgba(239, 68, 68, 0.82)" : "rgba(56, 189, 248, 0.55)";
+      ctx.strokeStyle = record.classic?.isForged ? "rgba(239, 68, 68, 0.82)" : "rgba(56, 189, 248, 0.55)";
       ctx.lineWidth = Math.max(1.5, Math.min(w, h) * 0.0025);
-      const pairs = record.classic.isForged ? Math.floor(pts.length / 2) : 6;
+      const pairs = record.classic?.isForged ? Math.floor(pts.length / 2) : 6;
       for (let i = 0; i < pairs; i += 1) {
-        const a = pts[i];
-        const b = pts[pts.length - 1 - i];
         ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
+        ctx.moveTo(pts[i].x, pts[i].y);
+        ctx.lineTo(pts[pts.length - 1 - i].x, pts[pts.length - 1 - i].y);
         ctx.stroke();
       }
     }
@@ -685,7 +756,7 @@
   }
 
   async function renderForensicCanvas(canvas, record, layer, includeId) {
-    if (!canvas || !record) {
+    if (!canvas || !record || !record.imageUrl) {
       return;
     }
     try {
@@ -710,10 +781,6 @@
     }
   }
 
-  /* ------------------------------------------------------------------------
-     Export Helpers & Shared Topbar Hydration
-     ------------------------------------------------------------------------ */
-
   function exportJson(record) {
     if (!record) {
       return;
@@ -737,31 +804,10 @@
     window.print();
   }
 
-  function initSharedChrome() {
-    const user = store.getUser();
-    const avatarUrl = generateStudentAvatar();
-
-    const navName = document.getElementById("nav-user-name");
-    const navAvatar = document.getElementById("nav-user-avatar");
-    if (navName) {
-      navName.textContent = user.fullName;
-    }
-    if (navAvatar) {
-      navAvatar.src = avatarUrl;
-    }
-
-    const closeToastBtn = document.getElementById("btn-close-toast");
-    const toastBanner = document.getElementById("toast-banner");
-    if (closeToastBtn && toastBanner) {
-      closeToastBtn.addEventListener("click", () => toastBanner.classList.add("hidden"));
-    }
-
-    return { user, avatarUrl };
-  }
-
   globalScope.VV = Object.freeze({
     config: API_CONFIG,
-    store,
+    auth,
+    demoStore,
     createEl,
     getExtension,
     formatBytes,
@@ -772,6 +818,5 @@
     renderForensicCanvas,
     exportJson,
     exportPdf,
-    initSharedChrome,
   });
 })(window);

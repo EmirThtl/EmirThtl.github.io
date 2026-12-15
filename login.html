@@ -81,7 +81,7 @@
           <label for="auth-email">E-posta Adresi</label>
           <div class="input-wrap">
             <span class="material-symbols-rounded input-icon" aria-hidden="true">mail</span>
-            <input id="auth-email" type="email" value="242804011@ogr.cbu.edu.tr" autocomplete="email" required data-testid="login-email">
+            <input id="auth-email" type="email" placeholder="ornek@ogr.cbu.edu.tr" autocomplete="email" required data-testid="login-email">
           </div>
         </div>
 
@@ -89,7 +89,7 @@
           <label for="auth-password">Şifre</label>
           <div class="input-wrap">
             <span class="material-symbols-rounded input-icon" aria-hidden="true">lock</span>
-            <input id="auth-password" type="password" value="Vision2026!" autocomplete="current-password" required data-testid="login-password">
+            <input id="auth-password" type="password" placeholder="••••••••" autocomplete="current-password" required data-testid="login-password">
             <button id="btn-toggle-password" type="button" class="input-action" aria-label="Şifreyi göster veya gizle">
               <span class="material-symbols-rounded" aria-hidden="true">visibility</span>
             </button>
@@ -120,6 +120,7 @@
     </footer>
   </main>
 
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" defer></script>
   <script src="./js/common.js" defer></script>
   <script src="./js/login.js" defer></script>
 </body>

@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * VisionVerify AI — Login & Register Controller (login.html)
+ * VisionVerify AI — Live Supabase Auth Login & Register Controller (login.html)
  */
 
 (function initLoginPage(VV) {
@@ -44,10 +44,11 @@
     dom.topRegisterBtn.textContent = isRegister ? "Giriş Yap" : "Kayıt Ol";
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
     const email = dom.email.value.trim();
-    const password = dom.password.value.trim();
+    const password = dom.password.value;
+    const fullName = dom.fullname.value.trim();
 
     if (!email || !email.includes("@")) {
       VV.showToast("Lütfen geçerli bir e-posta adresi girin.", "error");
@@ -57,22 +58,62 @@
       VV.showToast("Şifre en az 6 karakter olmalıdır.", "error");
       return;
     }
+    if (mode === "register" && fullName.length < 2) {
+      VV.showToast("Lütfen ad soyad bilginizi girin.", "error");
+      return;
+    }
 
-    const current = VV.store.getUser();
-    const updatedName = mode === "register" && dom.fullname.value.trim()
-      ? dom.fullname.value.trim()
-      : current.fullName;
-    VV.store.saveUser({ ...current, fullName: updatedName, email });
-    window.location.href = "index.html";
+    dom.submitBtn.disabled = true;
+    dom.submitBtn.textContent = mode === "register" ? "Hesap Oluşturuluyor..." : "Giriş Yapılıyor...";
+
+    try {
+      if (mode === "register") {
+        const result = await VV.auth.signUp(fullName, email, password);
+        if (result?.session) {
+          VV.showToast("Hesabınız oluşturuldu, yönlendiriliyorsunuz...", "success");
+          window.location.replace("index.html");
+          return;
+        }
+        VV.showToast(
+          "Kayıt başarılı! E-posta adresinize gönderilen doğrulama linkine tıkladıktan sonra giriş yapabilirsiniz.",
+          "success"
+        );
+        mode = "login";
+        updateModeUi();
+      } else {
+        await VV.auth.signIn(email, password);
+        window.location.replace("index.html");
+      }
+    } catch (err) {
+      VV.showToast(err.message || "İşlem tamamlanamadı.", "error");
+    } finally {
+      dom.submitBtn.disabled = false;
+      updateModeUi();
+    }
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
-    VV.initSharedChrome();
+  async function handleForgotPassword() {
+    const email = dom.email.value.trim();
+    if (!email || !email.includes("@")) {
+      VV.showToast("Şifre sıfırlamak için önce e-posta adresinizi girin.", "info");
+      dom.email.focus();
+      return;
+    }
+    try {
+      await VV.auth.resetPassword(email);
+      VV.showToast("Şifre sıfırlama bağlantısı e-posta adresinize gönderildi.", "success");
+    } catch (err) {
+      VV.showToast(err.message || "Şifre sıfırlama e-postası gönderilemedi.", "error");
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", async () => {
+    const alreadySignedIn = await VV.auth.redirectIfAuthenticated();
+    if (alreadySignedIn) {
+      return;
+    }
+
     cacheDom();
-
-    const user = VV.store.getUser();
-    dom.email.value = user.email;
-
     dom.form.addEventListener("submit", handleSubmit);
     dom.switchBtn.addEventListener("click", () => {
       mode = mode === "login" ? "register" : "login";
@@ -82,9 +123,7 @@
       mode = mode === "login" ? "register" : "login";
       updateModeUi();
     });
-    dom.forgotBtn.addEventListener("click", () => {
-      VV.showToast("Şifre sıfırlama bağlantısı öğrenci e-posta adresinize gönderildi (Demo).", "info");
-    });
+    dom.forgotBtn.addEventListener("click", handleForgotPassword);
     dom.togglePwd.addEventListener("click", () => {
       const hidden = dom.password.type === "password";
       dom.password.type = hidden ? "text" : "password";
@@ -95,7 +134,7 @@
       btn.addEventListener("click", () => {
         const text = btn.dataset.infoAction === "about"
           ? "VisionVerify AI — Manisa Celal Bayar Üniversitesi Görüntü İşleme ve Görsel Doğrulama Projesi."
-          : "Destek için 242804011@ogr.cbu.edu.tr üzerinden iletişime geçebilirsiniz.";
+          : "Destek için sistem yöneticisi ile iletişime geçebilirsiniz.";
         VV.showToast(text, "info");
       });
     });

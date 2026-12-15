@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * VisionVerify AI — Forensic Analysis Details Controller (details.html)
+ * VisionVerify AI — Protected Forensic Analysis Details Controller (details.html)
  */
 
 (function initDetailsPage(VV) {
@@ -105,7 +105,7 @@
       const info = VV.createEl("div", "detail-person-info");
       info.append(
         VV.createEl("strong", "", `${p.label}: ${p.group}`),
-        VV.createEl("span", "", `Tahmini Yaş: ~${p.age} (Güven: %${p.confidence.toFixed(1)})`)
+        VV.createEl("span", "", `Tahmini Yaş: ~${p.age} (Güven: %${Number(p.confidence).toFixed(1)})`)
       );
       card.append(thumb, info);
       dom.peopleCards.appendChild(card);
@@ -115,13 +115,16 @@
     VV.renderForensicCanvas(dom.canvas, rec, activeLayer, true);
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
-    VV.initSharedChrome();
-    cacheDom();
+  document.addEventListener("DOMContentLoaded", async () => {
+    const authCtx = await VV.auth.requireAuth();
+    if (!authCtx) {
+      return;
+    }
 
+    cacheDom();
     const params = new URLSearchParams(window.location.search);
     const requestedId = params.get("id");
-    renderDetails(VV.store.getRecordById(requestedId));
+    renderDetails(VV.demoStore.getRecordById(authCtx.user.id, requestedId));
 
     dom.btnJson.addEventListener("click", () => VV.exportJson(currentRecord));
     dom.btnPdf.addEventListener("click", () => VV.exportPdf(currentRecord));
