@@ -150,7 +150,7 @@
     const sb = getSupabase();
     const fallbackName =
       authUser.user_metadata?.full_name ||
-      String(authUser.email || "Öğrenci").split("@")[0];
+      String(authUser.email || "Kullanıcı").split("@")[0];
 
     let { data: profile } = await sb
       .from("users")
@@ -166,7 +166,6 @@
             id: authUser.id,
             full_name: fallbackName,
             email: String(authUser.email || "").toLowerCase(),
-            role: "Öğrenci Hesabı",
           },
           { onConflict: "id" }
         )
@@ -176,7 +175,7 @@
         id: authUser.id,
         full_name: fallbackName,
         email: authUser.email,
-        role: "Öğrenci Hesabı",
+        role: "user",
         avatar_url: null,
       };
     }
@@ -207,11 +206,21 @@
     }
   }
 
+  function formatRoleLabel(role) {
+    return role === "admin" ? "Admin" : "Kullanıcı";
+  }
+
   function hydrateNavbar(profile, avatarUrl) {
     const navName = document.getElementById("nav-user-name");
+    const navRole = document.getElementById("nav-user-role");
     const navAvatar = document.getElementById("nav-user-avatar");
     if (navName) {
       navName.textContent = profile.full_name;
+    }
+    if (navRole) {
+      const isAdmin = profile.role === "admin";
+      navRole.textContent = `Oturum Açık • ${formatRoleLabel(profile.role)}`;
+      navRole.className = `user-role-pill${isAdmin ? " user-role-pill--admin" : ""}`;
     }
     if (navAvatar) {
       navAvatar.src = profile.avatar_url || avatarUrl;
@@ -812,6 +821,7 @@
     getExtension,
     formatBytes,
     formatDateStamp,
+    formatRoleLabel,
     makeShortHash,
     delay,
     showToast,

@@ -277,6 +277,12 @@ body.auth-pending {
   width: fit-content;
 }
 
+.user-role-pill--admin {
+  color: #C4B5FD;
+  background-color: rgba(139, 92, 246, 0.18);
+  border-color: rgba(139, 92, 246, 0.48);
+}
+
 /* ==========================================================================
    Shared Page Shell, Panels, Cards & Form Elements
    ========================================================================== */

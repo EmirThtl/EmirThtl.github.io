@@ -12,6 +12,7 @@
     const ids = {
       avatarImg: "settings-avatar-img",
       profileName: "settings-profile-name",
+      profileRole: "settings-profile-role",
       profileEmail: "settings-profile-email",
       navName: "nav-user-name",
       accountForm: "settings-account-form",
@@ -37,6 +38,11 @@
 
   function hydrateForm(profile, prefs) {
     dom.profileName.textContent = profile.full_name;
+    if (dom.profileRole) {
+      const isAdmin = profile.role === "admin";
+      dom.profileRole.textContent = VV.formatRoleLabel(profile.role);
+      dom.profileRole.className = `profile-role-badge${isAdmin ? " profile-role-badge--admin" : ""}`;
+    }
     dom.profileEmail.textContent = profile.email;
     if (dom.navName) {
       dom.navName.textContent = profile.full_name;

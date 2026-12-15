@@ -34,8 +34,8 @@
     const isRegister = mode === "register";
     dom.heading.textContent = isRegister ? "Kayıt Ol" : "Giriş Yap";
     dom.subtitle.textContent = isRegister
-      ? "Yeni Öğrenci Hesabı Oluşturun"
-      : "Öğrenci ve Adli Bilişim Platformu";
+      ? "Yeni Kullanıcı Hesabı Oluşturun"
+      : "Adli Bilişim ve Görsel Doğrulama Platformu";
     dom.nameField.classList.toggle("hidden", !isRegister);
     dom.extraRow.classList.toggle("hidden", isRegister);
     dom.submitBtn.textContent = isRegister ? "Hesap Oluştur" : "Giriş Yap";
