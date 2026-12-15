@@ -320,21 +320,38 @@
       }
     },
 
-    async updatePassword(email, currentPassword, newPassword) {
+    async verifyAndChangePassword(currentPassword, newPassword) {
       const sb = getSupabase();
       if (!currentPassword) {
         throw new Error("Lütfen mevcut şifrenizi girin.");
+      }
+      if (newPassword.length < 8) {
+        throw new Error("Yeni şifre en az 8 karakter olmalıdır.");
       }
       if (currentPassword === newPassword) {
         throw new Error("Yeni şifre mevcut şifrenizle aynı olamaz.");
       }
 
-      const { error: verifyErr } = await sb.auth.signInWithPassword({
-        email: String(email || "").trim().toLowerCase(),
+      const { data: userData, error: userErr } = await sb.auth.getUser();
+      const authEmail = userData?.user?.email;
+      if (userErr || !authEmail) {
+        throw new Error("Aktif oturum doğrulanamadı. Lütfen yeniden giriş yapın.");
+      }
+
+      const verifier = globalScope.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      });
+      const { data: verifyData, error: verifyErr } = await verifier.auth.signInWithPassword({
+        email: authEmail,
         password: currentPassword,
       });
-      if (verifyErr) {
-        throw new Error("Mevcut şifreniz yanlış. Lütfen kontrol edip tekrar deneyin.");
+
+      if (verifyErr || !verifyData?.session || !verifyData?.user) {
+        throw new Error("Mevcut şifreniz yanlış. Şifre güncellenmedi.");
       }
 
       const { error: updateErr } = await sb.auth.updateUser({ password: newPassword });

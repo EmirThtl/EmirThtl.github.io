@@ -128,8 +128,7 @@
         submitBtn.disabled = true;
       }
       try {
-        await VV.auth.updatePassword(
-          authCtx.user.email,
+        await VV.auth.verifyAndChangePassword(
           dom.pwdCurrent.value,
           dom.pwdNew.value
         );
