@@ -320,11 +320,26 @@
       }
     },
 
-    async updatePassword(newPassword) {
+    async updatePassword(email, currentPassword, newPassword) {
       const sb = getSupabase();
-      const { error } = await sb.auth.updateUser({ password: newPassword });
-      if (error) {
-        throw new Error(translateAuthError(error.message));
+      if (!currentPassword) {
+        throw new Error("Lütfen mevcut şifrenizi girin.");
+      }
+      if (currentPassword === newPassword) {
+        throw new Error("Yeni şifre mevcut şifrenizle aynı olamaz.");
+      }
+
+      const { error: verifyErr } = await sb.auth.signInWithPassword({
+        email: String(email || "").trim().toLowerCase(),
+        password: currentPassword,
+      });
+      if (verifyErr) {
+        throw new Error("Mevcut şifreniz yanlış. Lütfen kontrol edip tekrar deneyin.");
+      }
+
+      const { error: updateErr } = await sb.auth.updateUser({ password: newPassword });
+      if (updateErr) {
+        throw new Error(translateAuthError(updateErr.message));
       }
     },
 

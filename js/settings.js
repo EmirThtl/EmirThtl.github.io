@@ -111,6 +111,11 @@
 
     dom.passwordForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const submitBtn = dom.passwordForm.querySelector('button[type="submit"]');
+      if (!dom.pwdCurrent.value) {
+        VV.showToast("Lütfen mevcut şifrenizi girin.", "error");
+        return;
+      }
       if (dom.pwdNew.value.length < 8) {
         VV.showToast("Yeni şifre en az 8 karakter olmalıdır.", "error");
         return;
@@ -119,12 +124,23 @@
         VV.showToast("Yeni şifreler birbiriyle eşleşmiyor.", "error");
         return;
       }
+      if (submitBtn) {
+        submitBtn.disabled = true;
+      }
       try {
-        await VV.auth.updatePassword(dom.pwdNew.value);
+        await VV.auth.updatePassword(
+          authCtx.user.email,
+          dom.pwdCurrent.value,
+          dom.pwdNew.value
+        );
         dom.passwordForm.reset();
-        VV.showToast("Şifreniz Supabase Auth üzerinde güncellendi.", "success");
+        VV.showToast("Mevcut şifre doğrulandı ve yeni şifreniz güncellendi.", "success");
       } catch (err) {
         VV.showToast(err.message || "Şifre güncellenemedi.", "error");
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+        }
       }
     });
 
